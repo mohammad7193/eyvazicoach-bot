@@ -27,7 +27,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
 
-# فقط اخبار فوری مرتبط با کسب‌وکار، بانک، مالیات و تعطیلی ادارات/بانک‌ها
+# کلمات کلیدی اخبار فوری مرتبط با کسب‌وکار، بانک، مالیات و تعطیلی ادارات/بانک‌ها
 URGENT_KEYWORDS = [
     "تعطیلی ادارات", "تعطیلی بانک", "ادارات تعطیل", "بانک ها تعطیل", "بانک‌ها تعطیل",
     "تغییر ساعت کاری", "ساعت کاری ادارات", "ساعت کاری بانک", "دورکاری ادارات",
@@ -110,7 +110,7 @@ def is_relevant_and_clean(text):
 
 
 def fetch_article_details(url, base_domain=""):
-    """استخراج تصویر شاخص (og:image) و متن کامل خبر از سایت"""
+    """استخراج تصویر شاخص (og:image) و متن خبر از سایت"""
     try:
         resp = requests.get(url, headers=HEADERS, timeout=14)
         if resp.status_code != 200:
@@ -134,7 +134,7 @@ def fetch_article_details(url, base_domain=""):
             if len(txt) > 45 and not any(x in txt for x in ["کلیه حقوق", "انتهای پیام", "اخبار مرتبط", "عضویت در کانال"]):
                 paragraphs.append(txt)
 
-        return img_url, "\n\n".join(paragraphs[:7])
+        return img_url, "\n\n".join(paragraphs[:6])
     except Exception as e:
         print(f"Article fetch error ({url}): {e}")
         return None, ""
@@ -173,7 +173,6 @@ def collect_rss_candidates(state):
                     continue
 
                 img_url, body_text = fetch_article_details(entry.link, domain)
-                # قانون قطعی: بدون عکس = حذف
                 if not img_url:
                     continue
 
@@ -220,7 +219,6 @@ def collect_telegram_candidates(state):
                     except Exception:
                         pass
 
-                # ۱. بررسی وجود ویدیو
                 media_type = None
                 media_url = None
                 video_tag = wrap.select_one("video.tgme_widget_message_video") or wrap.select_one("div.tgme_widget_message_video_wrap video")
@@ -229,7 +227,6 @@ def collect_telegram_candidates(state):
                     media_url = ("https:" + v_src) if v_src.startswith("//") else v_src
                     media_type = "video"
 
-                # ۲. بررسی وجود عکس
                 if not media_url:
                     photo_tag = wrap.select_one("a.tgme_widget_message_photo_wrap")
                     if photo_tag and photo_tag.get("style"):
@@ -240,7 +237,6 @@ def collect_telegram_candidates(state):
                                 media_url = ("https:" + p_src) if p_src.startswith("//") else p_src
                                 media_type = "photo"
 
-                # قانون قطعی: پست بدون عکس و ویدیو = حذف فوری
                 if not media_url or not media_type:
                     continue
 
@@ -298,12 +294,13 @@ def call_gemini_editor(raw_text, is_urgent):
 مرحله ۱ - فیلتر کیفی:
 اگر این متن تبلیغ دوره آموزشی، کارگاه، نرم‌افزار، آگهی استخدام، خبر بیات‌شده سال‌های قبل (۱۴۰۳ یا ۱۴۰۴)، خبر غیرمرتبط (مثل ورزشی، حوادث، دانشگاهی غیرمرتبط) یا گزارش تشریفاتی بی‌فایده است، فقط بنویس: REJECT_AD
 
-مرحله ۲ - نگارش کپشن (در صورت تایید):
-- **تمام جزئیات، مبالغ، درصدها، شماره بخشنامه‌ها و تاریخ‌های متن اصلی را حفظ کن و خبر را خلاصه نکن.**
-- لحن را رسمی، روان و حرفه‌ای کن و نام خبرگزاری‌های مبدا (ایسنا، زومان، تسنیم و...) یا لینک‌های خارجی را حذف کن.
-- برای خوانایی بالا، مبالغ یا بندهای کلیدی را با بولت‌پوینت (•) مرتب کن.
-- خط اول کپشن: ایموجی مرتبط (🚨 برای خبر فوری و 📌 برای سایر اخبار) + تیتر بولد با تگ <b>تیتر</b>
-- خط آخر کپشن: 🌐 @Eyvazicoach
+مرحله ۲ - نگارش خلاصه اجرایی (در صورت تایید):
+- **متن را خلاصه، فشرده و کاربردی بنویس (حداکثر ۸۵ تا ۱۱۰ کلمه و زیر ۷۵۰ کاراکتر).** از حاشیه‌پردازی و توضیحات اضافه خودداری کن.
+- **تمام اعداد کلیدی، درصدها، مبالغ، تاریخ‌ها و شماره بخشنامه‌های اصلی را بدون حذف یا تغییر حفظ کن.**
+- اطلاعات و شروط مهم را در ۳ تا ۵ بولت‌پوینت کوتاه و شفاف (•) دسته‌بندی کن.
+- نام خبرگزاری‌های مبدا (ایسنا، زومان، تسنیم و...) و لینک‌های خارجی را حذف کن.
+- خط اول: ایموجی مرتبط (🚨 برای خبر فوری و 📌 برای سایر اخبار) + تیتر کوتاه و بولد با تگ <b>تیتر</b>
+- خط آخر: 🌐 @Eyvazicoach
 - اکیداً از ستاره (*) استفاده نکن؛ برای بولد فقط از <b> و </b> استفاده کن.
 """
     for model_name in MODELS_PRIORITY:
@@ -320,54 +317,42 @@ def call_gemini_editor(raw_text, is_urgent):
     return None
 
 
-def split_caption_safely(caption, limit=980):
-    """جلوگیری قطعی از خطای 400 تلگرام برای کپشن‌های بالای ۱۰۲۴ کاراکتر"""
-    if len(caption) <= limit:
-        return caption, None
+def enforce_telegram_limit(caption, max_len=960):
+    """تضمین قطعی قرارگیری کل کپشن در یک پیام زیر عکس/ویدیو بدون دو تکه شدن"""
+    if len(caption) <= max_len:
+        return caption
 
-    cut_pos = caption.rfind("\n", 0, limit)
-    if cut_pos == -1:
-        cut_pos = caption.rfind(" ", 0, limit)
-    if cut_pos == -1:
-        cut_pos = limit
+    footer = "\n\n🌐 @Eyvazicoach"
+    body = caption.replace("🌐 @Eyvazicoach", "").strip()
+    allowed = max_len - len(footer) - 5
 
-    first_part = caption[:cut_pos].strip() + "\n\n⬇️ ادامه متن در پیام بعدی..."
-    second_part = "📑 <b>ادامه خبر:</b>\n\n" + caption[cut_pos:].strip()
-    return first_part, second_part
+    cut_pos = body.rfind("\n", 0, allowed)
+    if cut_pos == -1:
+        cut_pos = body.rfind(" ", 0, allowed)
+    if cut_pos == -1:
+        cut_pos = allowed
+
+    return body[:cut_pos].strip() + "..." + footer
 
 
 def publish_post(caption, media_type, media_bytes):
-    first_caption, overflow_text = split_caption_safely(caption)
-    tg_message_id = None
+    clean_caption = enforce_telegram_limit(caption)
 
-    # ۱. ارسال به تلگرام
+    # ۱. ارسال یکپارچه به تلگرام
     try:
         if media_type == "video":
             url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendVideo"
             files = {"video": ("news.mp4", io.BytesIO(media_bytes), "video/mp4")}
-            data = {"chat_id": TELEGRAM_CHAT, "caption": first_caption, "parse_mode": "HTML"}
+            data = {"chat_id": TELEGRAM_CHAT, "caption": clean_caption, "parse_mode": "HTML"}
             res = requests.post(url, data=data, files=files, timeout=45)
         else:
             url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto"
             files = {"photo": ("news.jpg", io.BytesIO(media_bytes), "image/jpeg")}
-            data = {"chat_id": TELEGRAM_CHAT, "caption": first_caption, "parse_mode": "HTML"}
+            data = {"chat_id": TELEGRAM_CHAT, "caption": clean_caption, "parse_mode": "HTML"}
             res = requests.post(url, data=data, files=files, timeout=30)
 
         print(f"Telegram status: {res.status_code}")
-        if res.status_code == 200:
-            tg_message_id = res.json().get("result", {}).get("message_id")
-            if overflow_text and tg_message_id:
-                requests.post(
-                    f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-                    data={
-                        "chat_id": TELEGRAM_CHAT,
-                        "text": overflow_text,
-                        "parse_mode": "HTML",
-                        "reply_to_message_id": tg_message_id
-                    },
-                    timeout=15
-                )
-        else:
+        if res.status_code != 200:
             print(f"Telegram error details: {res.text}")
             return False
     except Exception as e:
@@ -376,7 +361,7 @@ def publish_post(caption, media_type, media_bytes):
 
     # ۲. ارسال هم‌زمان به پیام‌رسان بله
     try:
-        bale_caption = re.sub(r'</?b>', '', caption)
+        bale_caption = re.sub(r'</?b>', '', clean_caption)
         if media_type == "video":
             bale_url = f"https://tapi.bale.ai/bot{BALE_TOKEN}/sendVideo"
             files = {"video": ("news.mp4", io.BytesIO(media_bytes), "video/mp4")}
@@ -415,7 +400,6 @@ if __name__ == "__main__":
             print(f"خبر عادی در صف انتظار است (فاصله از پست قبلی: {hours_since_last_regular:.1f} ساعت).")
             break
 
-        # ابتدا فایل عکس یا ویدیوی واقعی را دانلود کن؛ اگر دانلود نشد، کل خبر را رد کن
         media_bytes = download_media(item["media_url"])
         if not media_bytes:
             continue
