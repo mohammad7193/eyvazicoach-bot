@@ -2,7 +2,6 @@ name: Eyvazi Coach Automation
 
 on:
   schedule:
-    # اجرا هر 30 دقیقه یک‌بار برای شکار آنی اخبار فوری و تنظیم هوشمند پست‌های عادی
     - cron: '*/30 * * * *'
   workflow_dispatch:
 
@@ -23,7 +22,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install requests pytz feedparser beautifulsoup4 google-genai Pillow arabic-reshaper python-bidi
+          pip install requests pytz feedparser beautifulsoup4 google-genai
 
       - name: Run script
         env:
