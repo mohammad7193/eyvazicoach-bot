@@ -3,7 +3,7 @@ import re
 import io
 import json
 import time
-import random
+import calendar
 import hashlib
 import datetime
 import pytz
@@ -27,39 +27,112 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
 
-# اخبار فوری مرتبط با کسب‌وکار، بانک، مالیات و تعطیلی ادارات/بانک‌ها
+SPECIALIZED_SOURCES = {"intamedia.ir", "taxpress", "rahbarhesab", "taxinformation", "@taxpress", "@rahbarhesab", "@taxinformation"}
+SEMI_SPECIALIZED_SOURCES = {"ecoiran_com", "tejaratnews.com", "kamapress.com", "eghtesadonline.com", "@ecoiran_com", "@eghtesadonline"}
+
 URGENT_KEYWORDS = [
     "تعطیلی ادارات", "تعطیلی بانک", "ادارات تعطیل", "بانک ها تعطیل", "بانک‌ها تعطیل",
     "تغییر ساعت کاری", "ساعت کاری ادارات", "ساعت کاری بانک", "دورکاری ادارات",
-    "تمدید مهلت", "آخرین مهلت", "مهلت ارسال اظهارنامه",
+    "تمدید مهلت اظهارنامه", "آخرین مهلت اظهارنامه", "مهلت ارسال اظهارنامه",
     "سقف جدید ساتنا", "سقف جدید پایا", "محدودیت تراکنش", "بخشنامه فوری"
 ]
 
+SPECIALIZED_TOPICS = [
+    "مالیات", "مالیاتی", "مودیان", "مؤدیان", "سامانه مودیان", "اظهارنامه",
+    "بخشنامه", "تبصره ماده", "معافیت مالیاتی", "پایانه فروشگاهی", "جرایم مالیاتی",
+    "صورتحساب الکترونیکی", "ارزش افزوده", "بیمه تامین اجتماعی", "حق بیمه",
+    "لیست بیمه", "کارفرما", "حداقل دستمزد", "حقوق و دستمزد", "عیدی کارگران",
+    "سنوات", "بازنشستگان", "مستمری", "دیوان عدالت", "دادنامه"
+]
+
+GENERAL_TOPICS = [
+    "ساتنا", "پایا", "سامانه پل", "بانک مرکزی", "حساب تجاری", "چک صیادی",
+    "تسهیلات بانکی", "سود بانکی", "بودجه", "رشد اقتصادی", "تورم",
+    "یارانه", "کالابرگ", "سهام عدالت", "ثبت نام خودرو", "قیمت خودرو",
+    "تعطیلی ادارات", "تعطیلی بانک", "ساعت کاری ادارات", "اصناف", "گمرک",
+    "تعرفه اینترنت", "قبض برق", "قبض گاز"
+]
+
+
+def gregorian_to_jalali(gy, gm, gd):
+    """تبدیل دقیق تاریخ میلادی به شمسی بدون نیاز به کتابخانه جانبی"""
+    g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    if gy > 1600:
+        jy = 979
+        gy -= 1600
+    else:
+        jy = 0
+        gy -= 621
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (365 * gy) + ((gy2 + 3) // 4) - ((gy2 + 99) // 100) + ((gy2 + 399) // 400) - 80 + gd + g_d_m[gm - 1]
+    jy += 33 * (days // 12053)
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + (days // 31)
+        jd = 1 + (days % 31)
+    else:
+        jm = 7 + ((days - 186) // 30)
+        jd = 1 + ((days - 186) % 30)
+    months = ["", "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
+              "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"]
+    return f"{jd} {months[jm]} {jy}", jy
+
 
 def load_state():
+    default = {
+        "hashes": [],
+        "recent_texts": [],
+        "last_regular_post_ts": 0,
+        "last_urgent_post_ts": 0,
+        "last_category": "general"
+    }
     if not os.path.exists(STATE_FILE):
-        return {"hashes": [], "last_regular_post_ts": 0}
+        return default
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return {
-                "hashes": data.get("hashes", []),
-                "last_regular_post_ts": data.get("last_regular_post_ts", 0)
-            }
+            for k, v in default.items():
+                data.setdefault(k, v)
+            return data
     except Exception:
-        return {"hashes": [], "last_regular_post_ts": 0}
+        return default
 
 
 def save_state(state):
     state["hashes"] = state["hashes"][-500:]
+    state["recent_texts"] = state["recent_texts"][-40:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
 def get_content_fingerprint(text):
     normalized = re.sub(r'[^\w\u0600-\u06FF]', '', text)
-    core = normalized[15:130] if len(normalized) > 50 else normalized
+    core = normalized[:160]
     return hashlib.md5(core.encode("utf-8")).hexdigest()
+
+
+def is_similar_to_recent(text, recent_texts):
+    """تشخیص تکرار معنایی/واژگانی بین دو کانال مختلف حتی با تیتر متفاوت"""
+    words_a = set(w for w in re.findall(r'[\u0600-\u06FF0-9]+', text) if len(w) > 3)
+    if len(words_a) < 8:
+        return False
+    for prev in recent_texts:
+        words_b = set(prev.split())
+        if not words_b:
+            continue
+        overlap = len(words_a & words_b) / min(len(words_a), len(words_b))
+        if overlap >= 0.65:
+            return True
+    return False
+
+
+def to_word_bag(text):
+    return " ".join(set(w for w in re.findall(r'[\u0600-\u06FF0-9]+', text) if len(w) > 3))
 
 
 def clean_text(raw_text):
@@ -77,16 +150,28 @@ def is_urgent_news(text):
     return any(k in text for k in URGENT_KEYWORDS)
 
 
-def is_relevant_and_clean(text):
-    if len(text) < 50:
+def detect_category(text):
+    if any(k in text for k in SPECIALIZED_TOPICS):
+        return "specialized"
+    return "general"
+
+
+def is_relevant_and_clean(text, current_jy):
+    urgent = is_urgent_news(text)
+    min_len = 80 if urgent else 120
+    if len(text) < min_len:
         return False
 
-    # مسدودسازی اخبار سال‌های گذشته (مگر اینکه درباره بودجه یا قوانین ۱۴۰۵ و ۱۴۰۶ باشد)
-    if any(y in text for y in ["۱۴۰۲", "1402", "۱۴۰۳", "1403", "۱۴۰۴", "1404"]):
-        if not any(curr in text for curr in ["۱۴۰۵", "1405", "۱۴۰۶", "1406"]):
-            return False
+    # مسدودسازی اخبار سال‌های گذشته (به جز مقایسه با سال جاری یا سال آینده)
+    old_years = [str(current_jy - 3), str(current_jy - 2), str(current_jy - 1)]
+    persian_digits = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+    old_years_fa = [y.translate(persian_digits) for y in old_years]
+    curr_markers = [str(current_jy), str(current_jy + 1),
+                    str(current_jy).translate(persian_digits), str(current_jy + 1).translate(persian_digits)]
+    if any(y in text for y in old_years + old_years_fa) and not any(c in text for c in curr_markers):
+        return False
 
-    # مسدودسازی تبلیغات دوره‌ها، همایش‌ها و آگهی‌های استخدامی
+    # مسدودسازی تبلیغات صریح دوره‌ها و آگهی‌های استخدامی
     strict_ads = [
         "ثبت نام دوره", "ثبت‌نام دوره", "کارگاه آموزشی", "وبینار آموزشی", "کد تخفیف",
         "ظرفیت محدود", "شهریه دوره", "پکیج آموزشی", "آگهی استخدام", "ارسال رزومه",
@@ -95,23 +180,72 @@ def is_relevant_and_clean(text):
     if any(ad in text for ad in strict_ads):
         return False
 
-    # سبد موضوعی جامع: مالیات + بیمه + بانک + اقتصاد و معیشت روزمره مردم
-    valid_topics = [
-        # مالیات و حسابداری
-        "مالیات", "مالیاتی", "مودیان", "مؤدیان", "اظهارنامه", "بخشنامه",
-        "تبصره", "معافیت", "پایانه فروشگاهی", "جرایم", "صورتحساب", "عوارض", "گمرک",
-        # بیمه، حقوق و قانون کار
-        "بیمه", "تامین اجتماعی", "کارفرما", "کارگر", "دستمزد", "حقوق",
-        "بازنشستگان", "مستمری", "عیدی", "سنوات", "دیوان عدالت",
-        # بانکی و مالی
-        "ساتنا", "پایا", "سامانه پل", "بانک مرکزی", "تراکنش", "سقف",
-        "حساب تجاری", "چک", "تسهیلات", "وام", "سود بانکی",
-        # اقتصاد کلان و امور روزمره مردم
-        "بودجه", "رشد اقتصادی", "تورم", "یارانه", "کالابرگ", "سهام عدالت",
-        "خودرو", "ارز", "دلار", "طلا", "سکه", "بورس", "مسکن", "اجاره",
-        "تعطیلی ادارات", "تعطیلی بانک", "ساعت کاری", "اصناف", "تعرفه", "قبض"
-    ]
-    return any(topic in text for topic in valid_topics)
+    # فیلتر ترکیبی برای جلوگیری از عبور اخبار ورزشی/حوادث/سیاسی بی‌ربط
+    noise_words = ["فوتبال", "پرسپولیس", "استقلال", "لیگ برتر", "مربی تیم", "سرمربی", "بازیگر", "سینما", "کنسرت"]
+    if any(nw in text for nw in noise_words):
+        return False
+
+    if any(topic in text for topic in SPECIALIZED_TOPICS):
+        return True
+    if any(topic in text for topic in GENERAL_TOPICS):
+        return True
+
+    # الگوهای ترکیبی برای کلمات حساس
+    if "وام" in text and any(w in text for w in ["ازدواج", "فرزندآوری", "مسکن", "بانکی", "تولید", "خودرو", "بازپرداخت"]):
+        return True
+    if "حقوق" in text and any(w in text for w in ["کارگر", "کارمند", "دولت", "مالیات", "دستمزد", "افزایش", "پرداخت"]):
+        return True
+    if "ارز" in text and any(w in text for w in ["نیما", "مرکز مبادله", "صادرکننده", "واردکننده", "مالیات", "گمرک", "بانک مرکزی"]):
+        return True
+
+    return False
+
+
+def score_candidate(item, state):
+    """امتیازدهی برای انتخاب ارزشمندترین خبر به جای انتخاب تصادفی"""
+    score = 0
+    src = item["source"]
+    txt = item["text"]
+
+    # ۱. اعتبار و تخصص منبع
+    if src in SPECIALIZED_SOURCES:
+        score += 35
+    elif src in SEMI_SPECIALIZED_SOURCES:
+        score += 20
+    else:
+        score += 5
+
+    # ۲. وجود عدد، درصد، مبلغ یا شماره بخشنامه واقعی
+    numbers_found = len(re.findall(r'[0-9۰-۹]+', txt))
+    if numbers_found >= 3:
+        score += 20
+    elif numbers_found >= 1:
+        score += 10
+    if any(k in txt for k in ["درصد", "میلیارد", "میلیون", "تومان", "ریال", "بخشنامه", "ماده", "تبصره"]):
+        score += 15
+
+    # ۳. غنای متن خام
+    if len(txt) >= 300:
+        score += 15
+    elif len(txt) >= 180:
+        score += 8
+
+    # ۴. تعادل موضوعی (حدود ۷۰٪ تخصصی / ۳۰٪ عمومی)
+    if item["category"] == "specialized":
+        score += 25
+        if state.get("last_category") == "general":
+            score += 20
+    else:
+        if state.get("last_category") == "specialized":
+            score += 10
+
+    # ۵. اولویت خبر فوری و ویدیو
+    if item["urgent"]:
+        score += 30
+    if item["media_type"] == "video":
+        score += 10
+
+    return score
 
 
 def fetch_article_details(url, base_domain=""):
@@ -143,7 +277,7 @@ def fetch_article_details(url, base_domain=""):
         return None, ""
 
 
-def collect_rss_candidates(state):
+def collect_rss_candidates(state, current_jy):
     candidates = []
     now_ts = time.time()
     feeds = [
@@ -152,14 +286,14 @@ def collect_rss_candidates(state):
         ("https://kamapress.com/feed", "https://kamapress.com", "kamapress.com"),
         ("https://www.eghtesadonline.com/fa/rss/allnews", "https://www.eghtesadonline.com", "eghtesadonline.com")
     ]
-    random.shuffle(feeds)
 
     for feed_url, domain, source_name in feeds:
         try:
             feed = feedparser.parse(feed_url)
             for entry in feed.entries[:8]:
                 if hasattr(entry, "published_parsed") and entry.published_parsed:
-                    pub_ts = time.mktime(entry.published_parsed)
+                    # استفاده از UTC دقیق به جای time.mktime
+                    pub_ts = calendar.timegm(entry.published_parsed)
                     if (now_ts - pub_ts) > 20 * 3600:
                         continue
 
@@ -167,11 +301,11 @@ def collect_rss_candidates(state):
                 summary = clean_text(BeautifulSoup(getattr(entry, "summary", ""), "html.parser").get_text(" "))
                 preliminary_text = f"{title}\n{summary}"
 
-                if not is_relevant_and_clean(preliminary_text):
+                if not is_relevant_and_clean(preliminary_text, current_jy):
                     continue
 
                 fp = get_content_fingerprint(preliminary_text)
-                if fp in state["hashes"]:
+                if fp in state["hashes"] or is_similar_to_recent(preliminary_text, state["recent_texts"]):
                     continue
 
                 img_url, body_text = fetch_article_details(entry.link, domain)
@@ -179,27 +313,28 @@ def collect_rss_candidates(state):
                     continue
 
                 full_text = f"{title}\n{body_text if body_text else summary}".strip()
-                candidates.append({
+                item = {
                     "text": full_text,
                     "media_type": "photo",
                     "media_url": img_url,
                     "fingerprint": fp,
                     "source": source_name,
-                    "urgent": is_urgent_news(full_text)
-                })
+                    "urgent": is_urgent_news(full_text),
+                    "category": detect_category(full_text)
+                }
+                item["score"] = score_candidate(item, state)
+                candidates.append(item)
         except Exception as e:
             print(f"RSS skipped ({source_name}): {e}")
     return candidates
 
 
-def collect_telegram_candidates(state):
-    """استخراج پست‌های دارای عکس یا ویدیو از کانال‌های پربازده اقتصادی و خبری"""
+def collect_telegram_candidates(state, current_jy):
     channels = [
+        "taxpress", "rahbarhesab", "taxinformation",
         "ecoiran_com", "Econ_Fouri", "eskannews_com", "eghtesadonline",
-        "akharinkhabar", "tasnimnews", "isna94", "khabarfouri",
-        "taxpress", "rahbarhesab", "taxinformation"
+        "akharinkhabar", "tasnimnews", "isna94", "khabarfouri"
     ]
-    random.shuffle(channels)
     candidates = []
     now_utc = datetime.datetime.now(datetime.timezone.utc)
 
@@ -251,21 +386,24 @@ def collect_telegram_candidates(state):
                     br.replace_with("\n")
                 raw_text = clean_text(text_div.get_text())
 
-                if not is_relevant_and_clean(raw_text):
+                if not is_relevant_and_clean(raw_text, current_jy):
                     continue
 
                 fp = get_content_fingerprint(raw_text)
-                if fp in state["hashes"]:
+                if fp in state["hashes"] or is_similar_to_recent(raw_text, state["recent_texts"]):
                     continue
 
-                candidates.append({
+                item = {
                     "text": raw_text,
                     "media_type": media_type,
                     "media_url": media_url,
                     "fingerprint": fp,
                     "source": f"@{ch}",
-                    "urgent": is_urgent_news(raw_text)
-                })
+                    "urgent": is_urgent_news(raw_text),
+                    "category": detect_category(raw_text)
+                }
+                item["score"] = score_candidate(item, state)
+                candidates.append(item)
         except Exception as e:
             print(f"Telegram skipped (@{ch}): {e}")
     return candidates
@@ -283,28 +421,36 @@ def download_media(url, max_mb=20):
     return None
 
 
-def call_gemini_editor(raw_text, is_urgent):
-    urgency_note = "این خبر یک اطلاعیه فوری مرتبط با کسب‌وکار، بانک یا ادارات است." if is_urgent else "این خبر تخصصی یا اقتصادی است."
+def call_gemini_editor(raw_text, is_urgent, category, jalali_today):
+    cat_label = "تخصصی مالیات/بیمه/کسب‌وکار" if category == "specialized" else "اقتصادی/بانکی/روزمره"
+    urgency_label = "فوری" if is_urgent else "عادی"
     prompt = f"""
-تو سردبیر ارشد رسانه «EyvaziCoach» هستی (حوزه: آموزش مالیات، بیمه پرسنل، مسائل مالی کسب‌وکارها و اخبار مهم اقتصادی، بانکی و معیشتی مردم).
-امروز در سال ۱۴۰۵ خورشیدی هستیم. {urgency_note}
+تو سردبیر ارشد رسانه «EyvaziCoach» هستی (مرجع آموزش مالیات، بیمه پرسنل، مسائل مالی کسب‌وکارها و اخبار مهم اقتصادی/بانکی مردم).
+تاریخ دقیق امروز: {jalali_today}
+دسته‌بندی این خبر: {cat_label} ({urgency_label})
 
 متن خام ورودی:
 ---
 {raw_text[:2800]}
 ---
 
-مرحله ۱ - فیلتر کیفی:
-اگر این متن تبلیغ دوره آموزشی، کارگاه، نرم‌افزار، آگهی استخدام، خبر قدیمی سال‌های قبل (۱۴۰۳ یا ۱۴۰۴ بدون ارتباط با ۱۴۰۵/۱۴۰۶)، یا خبر کاملاً بی‌ربط (ورزشی، حوادث، سلبریتی‌ها) است، فقط بنویس: REJECT_AD
+مرحله ۱ - فیلتر کیفی سخت‌گیرانه:
+اگر هر یک از شرایط زیر برقرار بود، فقط بنویس: REJECT_AD
+- تبلیغ دوره، کارگاه، نرم‌افزار، خدمات یا آگهی استخدام است.
+- خبر مربوط به مهلت‌های منقضی‌شده قبل از تاریخ {jalali_today} است.
+- متن صرفاً یک تیتر ناقص و کلی بدون هیچ داده، عدد، حکم یا فایده عملی است.
+- خبر نامرتبط (ورزشی، حوادث، سیاسیِ صرف، سلبریتی‌ها) است.
 
-مرحله ۲ - نگارش خلاصه اجرایی (در صورت تایید):
-- **متن را خلاصه، فشرده و کاربردی بنویس (حداکثر ۸۵ تا ۱۱۰ کلمه و زیر ۷۵۰ کاراکتر).** از حاشیه‌پردازی و توضیحات اضافه خودداری کن.
-- **تمام اعداد کلیدی، درصدها، مبالغ، تاریخ‌ها و شماره بخشنامه‌های اصلی را بدون حذف یا تغییر حفظ کن.**
-- اطلاعات و شروط مهم را در ۳ تا ۵ بولت‌پوینت کوتاه و شفاف (•) دسته‌بندی کن.
-- نام خبرگزاری‌های مبدا (ایسنا، زومان، تسنیم و...) و لینک‌های خارجی را حذف کن.
-- خط اول: ایموجی مرتبط (🚨 برای خبر فوری و 📌 برای سایر اخبار) + تیتر کوتاه و بولد با تگ <b>تیتر</b>
-- خط آخر: 🌐 @Eyvazicoach
-- اکیداً از ستاره (*) استفاده نکن؛ برای بولد فقط از <b> و </b> استفاده کن.
+مرحله ۲ - نگارش خروجی با ارزش افزوده (فقط در صورت تایید):
+ساختار را دقیقاً با این ۴ بخش کوتاه و خوانا بنویس (کل متن زیر ۸۰۰ کاراکتر و بدون زیاده‌گویی):
+1. خط اول: ایموجی مناسب (🚨 برای خبر فوری، 📌 برای سایر اخبار) + تیتر شفاف و جذاب با تگ <b>تیتر</b> (بدون اغراق زرد)
+2. بدنه: ۳ تا ۴ بولت‌پوینت کوتاه (•) شامل دقیق‌ترین اعداد، درصدها، مبالغ، تاریخ‌ها، شماره بخشنامه‌ها و مشمولان. هیچ عدد یا مبلغی را حذف یا تحریف نکن.
+3. یک خط «نکته اجرایی برای شما:» با تگ <b>نکته اجرایی برای شما:</b> که خیلی کوتاه و کاربردی بگوید کارفرما، حسابدار یا مخاطب معمولی دقیقاً چه تصمیمی باید بگیرد یا چه چیزی را چک کند (بدون نصیحت کلیشه‌ای).
+4. خط آخر: 🌐 @Eyvazicoach
+
+قوانین فرمت‌بندی:
+- نام خبرگزاری مبدا (ایسنا، تسنیم، زومان و...) و لینک‌های خارجی را حذف کن.
+- اکیداً از علامت ستاره (*) استفاده نکن؛ برای بولد فقط از <b> و </b> استفاده کن.
 """
     for model_name in MODELS_PRIORITY:
         try:
@@ -313,6 +459,7 @@ def call_gemini_editor(raw_text, is_urgent):
                 contents=prompt
             )
             if response and response.text:
+                print(f"متن با مدل {model_name} تولید شد.")
                 return response.text.strip()
         except Exception as e:
             print(f"Model {model_name} failed: {e}")
@@ -321,6 +468,7 @@ def call_gemini_editor(raw_text, is_urgent):
 
 
 def enforce_telegram_limit(caption, max_len=960):
+    """برش ایمن بدون باقی گذاشتن تگ HTML باز"""
     if len(caption) <= max_len:
         return caption
 
@@ -334,7 +482,16 @@ def enforce_telegram_limit(caption, max_len=960):
     if cut_pos == -1:
         cut_pos = allowed
 
-    return body[:cut_pos].strip() + "..." + footer
+    truncated = body[:cut_pos].strip()
+    # اگر در میانه یک تگ HTML بریده شد، آن را کامل پاک کن
+    truncated = re.sub(r'<[^>]*$', '', truncated)
+    # بستن تگ‌های <b> باز مانده
+    open_b = len(re.findall(r'<b>', truncated))
+    close_b = len(re.findall(r'</b>', truncated))
+    if open_b > close_b:
+        truncated += "</b>" * (open_b - close_b)
+
+    return truncated + "..." + footer
 
 
 def publish_post(caption, media_type, media_bytes):
@@ -383,15 +540,17 @@ if __name__ == "__main__":
     iran_tz = pytz.timezone("Asia/Tehran")
     now_iran = datetime.datetime.now(iran_tz)
     now_ts = time.time()
-    print(f"اجرا در ساعت: {now_iran.strftime('%Y-%m-%d %H:%M:%S')}")
+    jalali_today, current_jy = gregorian_to_jalali(now_iran.year, now_iran.month, now_iran.day)
+    print(f"اجرا در تاریخ: {jalali_today} ساعت {now_iran.strftime('%H:%M:%S')}")
 
     state = load_state()
-    rss_items = collect_rss_candidates(state)
-    tg_items = collect_telegram_candidates(state)
+    rss_items = collect_rss_candidates(state, current_jy)
+    tg_items = collect_telegram_candidates(state, current_jy)
     print(f"گزارش جستجو -> سایت‌ها: {len(rss_items)} خبر | کانال‌های تلگرام: {len(tg_items)} خبر")
 
     all_candidates = tg_items + rss_items
-    all_candidates.sort(key=lambda x: x["urgent"], reverse=True)
+    # مرتب‌سازی بر اساس امتیاز ارزشی (نه شانس و تصادف)
+    all_candidates.sort(key=lambda x: x["score"], reverse=True)
 
     if not all_candidates:
         print("هیچ خبر جدیدی مطابق فیلترها یافت نشد.")
@@ -399,31 +558,42 @@ if __name__ == "__main__":
 
     is_active_hours = (7 <= now_iran.hour <= 22)
     hours_since_last_regular = (now_ts - state["last_regular_post_ts"]) / 3600.0
+    mins_since_last_urgent = (now_ts - state["last_urgent_post_ts"]) / 60.0
     can_post_regular = is_active_hours and (hours_since_last_regular >= 2.0)
+    can_post_urgent = (mins_since_last_urgent >= 45.0)
 
-    for item in all_candidates[:20]:
-        if not item["urgent"] and not can_post_regular:
-            print(f"خبر عادی در صف انتظار است (زمان سپری‌شده از پست قبلی: {hours_since_last_regular:.1f} ساعت).")
-            break
+    for item in all_candidates[:15]:
+        if item["urgent"]:
+            if not can_post_urgent:
+                print(f"خبر فوری در صف انتظار ضداسپام ({mins_since_last_urgent:.0f} دقیقه از آخرین خبر فوری).")
+                continue
+        else:
+            if not can_post_regular:
+                print(f"خبر عادی در صف انتظار است (فاصله از پست قبلی: {hours_since_last_regular:.1f} ساعت).")
+                continue
 
         media_bytes = download_media(item["media_url"])
         if not media_bytes:
             continue
 
-        caption = call_gemini_editor(item["text"], item["urgent"])
+        caption = call_gemini_editor(item["text"], item["urgent"], item["category"], jalali_today)
         if not caption:
             continue
 
-        if "REJECT_AD" in caption or len(caption) < 40:
+        if "REJECT_AD" in caption or len(caption) < 60:
             state["hashes"].append(item["fingerprint"])
             save_state(state)
-            print(f"خبر از {item['source']} توسط سردبیر رد شد.")
+            print(f"خبر از {item['source']} (امتیاز {item['score']}) توسط سردبیر رد شد.")
             continue
 
         if publish_post(caption, item["media_type"], media_bytes):
             state["hashes"].append(item["fingerprint"])
-            if not item["urgent"]:
+            state["recent_texts"].append(to_word_bag(item["text"]))
+            state["last_category"] = item["category"]
+            if item["urgent"]:
+                state["last_urgent_post_ts"] = now_ts
+            else:
                 state["last_regular_post_ts"] = now_ts
             save_state(state)
-            print(f"انتشار موفق ({'فوری' if item['urgent'] else 'عادی'} - {item['media_type']}) از منبع {item['source']}")
+            print(f"انتشار موفق | دسته: {item['category']} | نوع: {'فوری' if item['urgent'] else 'عادی'} | امتیاز: {item['score']} | منبع: {item['source']}")
             break
