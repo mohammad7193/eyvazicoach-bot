@@ -41,7 +41,13 @@ STATE_FILE = Path("state.json")
 TEMPLATE_FILE = Path("card.html")
 LOGO_FILE = Path("logo.png")
 
-MODELS_PRIORITY = ["gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+# مدل اصلی روی Helium + fallback سبک برای پایداری و کاهش مصرف توکن
+MODELS_PRIORITY = [
+    "gemini-helium",
+    "gemini-3.5-flash-lite"
+]
+MAX_AI_CALLS_PER_RUN = 2
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
@@ -64,12 +70,27 @@ NEWS_FEEDS = [
     ("https://www.eghtesadonline.com/fa/rss/allnews", "https://www.eghtesadonline.com", "اقتصادآنلاین")
 ]
 
-NEWS_KEYWORDS = [
+# فیلترهای رایگان پایتونی قبل از مصرف حتی ۱ توکن از API
+REJECT_PATTERNS = [
+    "احتمال تعطیلی", "آیا فردا تعطیل است", "شایعه", "گمانه‌زنی", "گمانه زنی",
+    "شنیده می‌شود", "شنیده می شود", "ممکن است", "پژوهش", "تحقیق", "یادداشت",
+    "تحلیلگر", "کارشناس", "مقاله", "بررسی داده‌های", "نظرسنجی", "نظر سنجی",
+    "ثبت نام دوره", "ثبت‌نام دوره", "کارگاه آموزشی", "وبینار", "کد تخفیف",
+    "آگهی استخدام", "ارسال رزومه", "قرعه‌کشی", "فوتبال", "پرسپولیس", "استقلال",
+    "بازیگر", "سینما", "کنسرت"
+]
+
+CORE_TAX_BUSINESS_WORDS = [
     "مالیات", "مالیاتی", "مودیان", "مؤدیان", "سامانه مودیان", "اظهارنامه",
     "بخشنامه", "معافیت مالیاتی", "ارزش افزوده", "بیمه", "تامین اجتماعی",
     "حداقل دستمزد", "حقوق و دستمزد", "کارفرما", "دیوان عدالت", "ساتنا", "پایا",
     "بانک مرکزی", "حساب تجاری", "چک صیادی"
 ]
+
+CONCRETE_FACT_REGEX = re.compile(
+    r'([0-9۰-۹]+\s*(درصد|%|میلیون|میلیارد|تومان|ریال|روز|ماه))|'
+    r'(ماده\s*[0-9۰-۹]+)|(تبصره\s*[0-9۰-۹]*)|(بخشنامه)|(مهلت\s*ارسال)|(تا\s*پایان)'
+)
 
 
 # =========================================================
@@ -117,29 +138,57 @@ def save_state(state: dict) -> None:
 
 
 # =========================================================
-# ۳. فراخوانی Gemini با قفل JSON و ممیزی دومرحله‌ای
+# ۳. فیلتر پیش‌تصفیه پایتونی (صفر توکن)
+# =========================================================
+def python_prefilter_news(title: str, body: str) -> tuple[bool, int, str]:
+    full_text = f"{title}\n{body}".strip()
+    if len(full_text) < 120:
+        return False, 0, "متن کوتاه/ناقص"
+
+    if any(bad in full_text for bad in REJECT_PATTERNS):
+        return False, 0, "گمانه‌زنی/تبلیغ/پژوهش/نامرتبط"
+
+    matched_topics = sum(1 for kw in CORE_TAX_BUSINESS_WORDS if kw in full_text)
+    if matched_topics == 0:
+        return False, 0, "خارج از حوزه تخصصی"
+
+    fact_matches = len(CONCRETE_FACT_REGEX.findall(full_text))
+    if fact_matches == 0:
+        return False, 0, "فاقد عدد/بخشنامه/مهلت واقعی"
+
+    score = (matched_topics * 10) + (fact_matches * 15)
+    return True, score, "ok"
+
+
+# =========================================================
+# ۴. فراخوانی Gemini با قفل JSON، Retry و ممیزی دومرحله‌ای
 # =========================================================
 def call_gemini_json(prompt: str, temperature: float = 0.25) -> Optional[dict]:
     for model_name in MODELS_PRIORITY:
-        try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=temperature
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=temperature
+                    )
                 )
-            )
-            if resp and resp.text:
-                return json.loads(resp.text.strip())
-        except Exception as e:
-            print(f"خطای مدل {model_name}: {e}")
-            continue
+                if resp and resp.text:
+                    print(f"مدل استفاده‌شده: {model_name}")
+                    return json.loads(resp.text.strip())
+            except Exception as e:
+                err_str = str(e)
+                print(f"خطای مدل {model_name} (تلاش {attempt + 1}): {err_str}")
+                if "503" in err_str or "UNAVAILABLE" in err_str:
+                    time.sleep(3)
+                    continue
+                break
     return None
 
 
 def audit_draft(draft_json: dict, source_context: str, is_news: bool) -> dict:
-    """دور دوم درخواست به مدل: ممیزی سخت‌گیرانه صحت اعداد/قوانین و لحن"""
     rule_extra = (
         "چون این یک پست خبری/بخشنامه‌ای است، هر عدد، درصد، مبلغ، تاریخ یا شماره بخشنامه باید عیناً در متن منبع وجود داشته باشد."
         if is_news
@@ -151,7 +200,7 @@ def audit_draft(draft_json: dict, source_context: str, is_news: bool) -> dict:
 
 متن منبع / موضوع مجاز:
 ---
-{source_context[:3000]}
+{source_context[:2600]}
 ---
 
 پیش‌نویس تولیدشده (JSON):
@@ -181,7 +230,6 @@ def audit_draft(draft_json: dict, source_context: str, is_news: bool) -> dict:
 
 
 def generate_with_quality_gate(base_prompt: str, source_context: str, is_news: bool) -> Optional[dict]:
-    """تولید + ممیزی + حداکثر ۱ بار بازنویسی؛ در صورت رد دوباره، هیچ پستی منتشر نمی‌شود."""
     draft = call_gemini_json(base_prompt, temperature=0.3)
     if not draft:
         print("تولید پیش‌نویس اولیه ناموفق بود.")
@@ -213,7 +261,7 @@ def generate_with_quality_gate(base_prompt: str, source_context: str, is_news: b
 
 
 # =========================================================
-# ۴. رندر کارت PNG (۱۰۸۰×۱۰۸۰) با Playwright
+# ۵. رندر کارت PNG (۱۰۸۰×۱۰۸۰) با Playwright
 # =========================================================
 def load_logo_data_uri() -> Optional[str]:
     if not LOGO_FILE.exists():
@@ -305,10 +353,9 @@ def render_card_png(
 
 
 # =========================================================
-# ۵. برش امن کپشن قبل از افزودن آیدی کانال + آپلود مستقیم
+# ۶. برش امن کپشن قبل از افزودن آیدی کانال + آپلود مستقیم
 # =========================================================
 def build_safe_caption(body_text: str, source_name: str = "", hashtag: str = "#مالیات", max_len: int = 980) -> str:
-    # حذف هرگونه لینک خروجی یا منشن اضافی از بدنه
     clean_body = re.sub(r'https?://\S+', '', body_text)
     clean_body = clean_body.replace("*", "").strip()
 
@@ -326,7 +373,6 @@ def build_safe_caption(body_text: str, source_name: str = "", hashtag: str = "#�
         if cut == -1:
             cut = allowed_body_len
         clean_body = clean_body[:cut].strip()
-        # حذف تگ باز احتمالی HTML
         clean_body = re.sub(r'<[^>]*$', '', clean_body)
         open_b = len(re.findall(r'<b>', clean_body))
         close_b = len(re.findall(r'</b>', clean_body))
@@ -338,7 +384,6 @@ def build_safe_caption(body_text: str, source_name: str = "", hashtag: str = "#�
 
 
 def send_photo_bytes(caption_html: str, png_bytes: bytes) -> bool:
-    """ارسال مستقیم بایت تصویر به تلگرام و بله؛ موفقیت = دریافت HTTP 200 از حداقل یکی"""
     any_success = False
 
     # تلگرام
@@ -358,7 +403,7 @@ def send_photo_bytes(caption_html: str, png_bytes: bytes) -> bool:
     except Exception as e:
         print(f"Telegram exception: {e}")
 
-    # بله (اختیاری اگر تنظیم شده باشد)
+    # پیام‌رسان بله
     if BALE_TOKEN and BALE_CHAT:
         try:
             bale_caption = caption_html.replace("<b>", "").replace("</b>", "")
@@ -381,7 +426,7 @@ def send_photo_bytes(caption_html: str, png_bytes: bytes) -> bool:
 
 
 # =========================================================
-# ۶. جریان پست آموزشی (از topics.json)
+# ۷. جریان پست آموزشی (از topics.json)
 # =========================================================
 def run_educational_mode(state: dict, jalali_today: str) -> None:
     topics = json.loads(TOPICS_FILE.read_text(encoding="utf-8"))
@@ -447,7 +492,7 @@ def run_educational_mode(state: dict, jalali_today: str) -> None:
 
 
 # =========================================================
-# ۷. جریان پست خبری / بخشنامه (از فیدهای RSS)
+# ۸. جریان پست خبری / بخشنامه (با فیلتر پایتون و سقف توکن)
 # =========================================================
 def fetch_rss_article_media_and_body(url: str, base_domain: str) -> tuple[Optional[bytes], str]:
     try:
@@ -482,7 +527,9 @@ def fetch_rss_article_media_and_body(url: str, base_domain: str) -> tuple[Option
 def run_news_mode(state: dict, jalali_today: str) -> None:
     sent_links = set(state["sent_news_links"])
     now_ts = time.time()
+    candidates = []
 
+    # فاز ۱: جمع‌آوری و فیلتر ۱۰۰٪ رایگان در پایتون (صفر توکن)
     for feed_url, domain, source_name in NEWS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
@@ -502,21 +549,49 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
 
             title = BeautifulSoup(getattr(entry, "title", ""), "html.parser").get_text(" ", strip=True)
             summary = BeautifulSoup(getattr(entry, "summary", ""), "html.parser").get_text(" ", strip=True)
-            prelim = f"{title}\n{summary}"
-            if not any(kw in prelim for kw in NEWS_KEYWORDS):
+            ok, score, reason = python_prefilter_news(title, summary)
+            if not ok:
+                print(f"[حذف پایتون - {source_name}] {reason}: {title[:55]}")
                 continue
 
-            img_bytes, body_text = fetch_rss_article_media_and_body(link, domain)
-            full_text = f"{title}\n{body_text if body_text else summary}".strip()
+            candidates.append({
+                "link": link,
+                "domain": domain,
+                "source_name": source_name,
+                "title": title,
+                "summary": summary,
+                "score": score
+            })
 
-            news_prompt = f"""
+    if not candidates:
+        print("هیچ خبری از فیلتر پایتون عبور نکرد (۰ توکن مصرف شد).")
+        return
+
+    candidates.sort(key=lambda x: x["score"], reverse=True)
+    ai_calls = 0
+
+    for item in candidates:
+        if ai_calls >= MAX_AI_CALLS_PER_RUN:
+            print(f"سقف {MAX_AI_CALLS_PER_RUN} فراخوانی هوش مصنوعی در این اجرا رعایت شد.")
+            break
+
+        img_bytes, body_text = fetch_rss_article_media_and_body(item["link"], item["domain"])
+        full_text = f"{item['title']}\n{body_text if body_text else item['summary']}".strip()
+
+        ok_full, _, reason_full = python_prefilter_news(item["title"], body_text if body_text else item["summary"])
+        if not ok_full:
+            print(f"[حذف متن کامل - {item['source_name']}] {reason_full}")
+            continue
+
+        ai_calls += 1
+        news_prompt = f"""
 تو سردبیر خبری حوزه مالیات، بیمه و کسب‌وکار برای برند «{BRAND_NAME}» هستی.
 تاریخ امروز: {jalali_today}
-منبع اصلی: {source_name}
+منبع اصلی: {item['source_name']}
 
 متن خام خبر:
 ---
-{full_text[:2800]}
+{full_text[:2200]}
 ---
 
 قوانین حیاتی:
@@ -534,36 +609,36 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
   "hashtag": "#مالیات یا #بیمه یا #حسابدار یا #کسب_و_کار"
 }}
 """
-            approved_data = generate_with_quality_gate(news_prompt, full_text, is_news=True)
-            if not approved_data:
-                continue
+        approved_data = generate_with_quality_gate(news_prompt, full_text, is_news=True)
+        if not approved_data:
+            continue
 
-            bullets_text = "\n".join(f"• {b.lstrip('•- ').strip()}" for b in approved_data.get("caption_bullets", [])[:4])
-            body = f"📰 <b>{approved_data['caption_title']}</b>\n\n{bullets_text}"
-            caption = build_safe_caption(body, source_name=source_name, hashtag=approved_data.get("hashtag", "#کسب_و_کار"))
+        bullets_text = "\n".join(f"• {b.lstrip('•- ').strip()}" for b in approved_data.get("caption_bullets", [])[:4])
+        body = f"📰 <b>{approved_data['caption_title']}</b>\n\n{bullets_text}"
+        caption = build_safe_caption(body, source_name=item["source_name"], hashtag=approved_data.get("hashtag", "#کسب_و_کار"))
 
-            png_bytes = render_card_png(
-                mode="news" if img_bytes else "edu",
-                badge="خبر و بخشنامه",
-                badge_color="#0F766E",
-                headline=approved_data["card_headline"],
-                takeaway=approved_data.get("card_takeaway", ""),
-                icon_name="invoice",
-                news_image_bytes=img_bytes,
-                source_name=source_name,
-                jalali_date=jalali_today
-            )
+        png_bytes = render_card_png(
+            mode="news" if img_bytes else "edu",
+            badge="خبر و بخشنامه",
+            badge_color="#0F766E",
+            headline=approved_data["card_headline"],
+            takeaway=approved_data.get("card_takeaway", ""),
+            icon_name="invoice",
+            news_image_bytes=img_bytes,
+            source_name=item["source_name"],
+            jalali_date=jalali_today
+        )
 
-            if DRY_RUN:
-                print("=== [DRY_RUN] پیش‌نمایش پست خبری ===")
-                print(caption)
-                return
+        if DRY_RUN:
+            print("=== [DRY_RUN] پیش‌نمایش پست خبری ===")
+            print(caption)
+            return
 
-            if send_photo_bytes(caption, png_bytes):
-                state["sent_news_links"].append(link)
-                save_state(state)
-                print(f"خبر از {source_name} با موفقیت منتشر و در state.json ثبت شد.")
-                return
+        if send_photo_bytes(caption, png_bytes):
+            state["sent_news_links"].append(item["link"])
+            save_state(state)
+            print(f"خبر از {item['source_name']} با موفقیت منتشر و در state.json ثبت شد.")
+            return
 
     print("هیچ خبر واجد شرایط جدیدی برای انتشار یافت نشد.")
 
