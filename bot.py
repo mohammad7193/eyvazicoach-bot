@@ -63,10 +63,10 @@ SVG_ICONS = {
     "chart": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/></svg>'
 }
 
+# کاماپرس به دلیل رپورتاژهای غیرمرتبط حذف شد
 NEWS_FEEDS = [
     ("https://www.intamedia.ir/rss", "https://www.intamedia.ir", "رسانه مالیاتی ایران (اینتمدیا)"),
     ("https://www.tejaratnews.com/feed", "https://www.tejaratnews.com", "تجارت‌نیوز"),
-    ("https://kamapress.com/feed", "https://kamapress.com", "کاماپرس"),
     ("https://www.eghtesadonline.com/fa/rss/allnews", "https://www.eghtesadonline.com", "اقتصادآنلاین")
 ]
 
@@ -84,7 +84,7 @@ CORE_TAX_BUSINESS_WORDS = [
     "مالیات", "مالیاتی", "مودیان", "مؤدیان", "سامانه مودیان", "اظهارنامه",
     "بخشنامه", "معافیت مالیاتی", "ارزش افزوده", "بیمه", "تامین اجتماعی",
     "حداقل دستمزد", "حقوق و دستمزد", "کارفرما", "دیوان عدالت", "ساتنا", "پایا",
-    "بانک مرکزی", "حساب تجاری", "چک صیادی"
+    "بانک مرکزی", "حساب تجاری", "چک صیادی", "تعهدات ارزی"
 ]
 
 CONCRETE_FACT_REGEX = re.compile(
@@ -140,9 +140,9 @@ def save_state(state: dict) -> None:
 # =========================================================
 # ۳. فیلتر پیش‌تصفیه پایتونی (صفر توکن)
 # =========================================================
-def python_prefilter_news(title: str, body: str) -> tuple[bool, int, str]:
+def python_prefilter_news(title: str, body: str, require_fact: bool = True) -> tuple[bool, int, str]:
     full_text = f"{title}\n{body}".strip()
-    if len(full_text) < 120:
+    if len(full_text) < 40:
         return False, 0, "متن کوتاه/ناقص"
 
     if any(bad in full_text for bad in REJECT_PATTERNS):
@@ -153,7 +153,7 @@ def python_prefilter_news(title: str, body: str) -> tuple[bool, int, str]:
         return False, 0, "خارج از حوزه تخصصی"
 
     fact_matches = len(CONCRETE_FACT_REGEX.findall(full_text))
-    if fact_matches == 0:
+    if require_fact and fact_matches == 0:
         return False, 0, "فاقد عدد/بخشنامه/مهلت واقعی"
 
     score = (matched_topics * 10) + (fact_matches * 15)
@@ -196,7 +196,7 @@ def audit_draft(draft_json: dict, source_context: str, is_news: bool) -> dict:
     )
     audit_prompt = f"""
 تو ممیز کیفی ارشد حوزه مالیات، بیمه و حسابداری ایران هستی.
-این پیش‌نویس را با سخت‌گیری کامل بررسی کن:
+این پیش‌نویس را فقط از نظر صحت فنی و قانونی بررسی کن:
 
 متن منبع / موضوع مجاز:
 ---
@@ -208,11 +208,10 @@ def audit_draft(draft_json: dict, source_context: str, is_news: bool) -> dict:
 {json.dumps(draft_json, ensure_ascii=False)}
 ---
 
-معیارهای رد فوری:
+معیارهای رد فوری (فقط در این موارد approved را false کن؛ به سلیقه نگارشی و جزئیات ویراستاری گیر نده):
 1. {rule_extra}
-2. لحن نباید شعاری، اغراق‌آمیز، محاوره‌ای یا داستان‌سرایی باشد.
-3. از کلی‌گویی آبکی (مثل «مدیریت نقدینگی و افزایش بهره‌وری») پرهیز شود.
-4. هیچ لینک خارجی (http/t.me/@) داخل متن نباشد.
+2. اگر متن حاوی حکم حسابداری/مالیاتی کاملاً غلط یا گمراه‌کننده است.
+3. اگر لینک خارجی (http/t.me/@) یا علامت ستاره (*) داخل متن وجود دارد.
 
 فقط یک شیء JSON با این ساختار برگردان:
 {{
@@ -457,7 +456,7 @@ def run_educational_mode(state: dict, jalali_today: str) -> None:
 {{
   "card_headline": "تیتر کوتاه و دقیق روی کارت (حداکثر ۱۰ کلمه)",
   "card_takeaway": "یک نکته کلیدی و کاربردی برای باکس داخل کارت (حداکثر ۲۸ کلمه)",
-  "caption_title": "تیتر بولد ابتدای کپشن",
+  "caption_title": "تیتر ابتدای کپشن بدون تگ HTML",
   "caption_bullets": ["بولت کوتاه و کاربردی ۱", "بولت ۲", "بولت ۳"],
   "hashtag": "#مالیات یا #بیمه یا #حسابدار یا #کسب_و_کار"
 }}
@@ -467,8 +466,9 @@ def run_educational_mode(state: dict, jalali_today: str) -> None:
     if not approved_data:
         return
 
+    clean_title = re.sub(r'</?b>', '', str(approved_data["caption_title"])).strip()
     bullets_text = "\n".join(f"• {b.lstrip('•- ').strip()}" for b in approved_data.get("caption_bullets", [])[:4])
-    body = f"📌 <b>{approved_data['caption_title']}</b>\n\n{bullets_text}"
+    body = f"📌 <b>{clean_title}</b>\n\n{bullets_text}"
     caption = build_safe_caption(body, hashtag=approved_data.get("hashtag", "#مالیات"))
 
     png_bytes = render_card_png(
@@ -492,7 +492,7 @@ def run_educational_mode(state: dict, jalali_today: str) -> None:
 
 
 # =========================================================
-# ۸. جریان پست خبری / بخشنامه (با فیلتر پایتون و سقف توکن)
+# ۸. جریان پست خبری / بخشنامه (با فیلتر دومرحله‌ای پایتون)
 # =========================================================
 def fetch_rss_article_media_and_body(url: str, base_domain: str) -> tuple[Optional[bytes], str]:
     try:
@@ -529,15 +529,19 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
     now_ts = time.time()
     candidates = []
 
-    # فاز ۱: جمع‌آوری و فیلتر ۱۰۰٪ رایگان در پایتون (صفر توکن)
+    # فاز ۱: جمع‌آوری و فیلتر سبک روی تیتر/خلاصه RSS (بدون اجبار به عدد در خلاصه کوتاه)
     for feed_url, domain, source_name in NEWS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
         except Exception as e:
-            print(f"خطای فید {source_name}: {e}")
+            print(f"[خطای فید] {source_name}: {e}")
             continue
 
-        for entry in feed.entries[:8]:
+        if not feed.entries:
+            print(f"[هشدار فید] {source_name}: هیچ آیتمی دریافت نشد.")
+            continue
+
+        for entry in feed.entries[:10]:
             link = getattr(entry, "link", "").strip()
             if not link or link in sent_links:
                 continue
@@ -549,7 +553,7 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
 
             title = BeautifulSoup(getattr(entry, "title", ""), "html.parser").get_text(" ", strip=True)
             summary = BeautifulSoup(getattr(entry, "summary", ""), "html.parser").get_text(" ", strip=True)
-            ok, score, reason = python_prefilter_news(title, summary)
+            ok, score, reason = python_prefilter_news(title, summary, require_fact=False)
             if not ok:
                 print(f"[حذف پایتون - {source_name}] {reason}: {title[:55]}")
                 continue
@@ -576,11 +580,13 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
             break
 
         img_bytes, body_text = fetch_rss_article_media_and_body(item["link"], item["domain"])
-        full_text = f"{item['title']}\n{body_text if body_text else item['summary']}".strip()
+        final_body = body_text if body_text else item["summary"]
+        full_text = f"{item['title']}\n{final_body}".strip()
 
-        ok_full, _, reason_full = python_prefilter_news(item["title"], body_text if body_text else item["summary"])
+        # فاز ۲: بررسی سخت‌گیرانه روی متن کامل صفحه اصلی خبر
+        ok_full, _, reason_full = python_prefilter_news(item["title"], final_body, require_fact=True)
         if not ok_full:
-            print(f"[حذف متن کامل - {item['source_name']}] {reason_full}")
+            print(f"[حذف متن کامل - {item['source_name']}] {reason_full}: {item['title'][:55]}")
             continue
 
         ai_calls += 1
@@ -604,7 +610,7 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
 {{
   "card_headline": "تیتر کوتاه فارسی برای روی تصویر (حداکثر ۱۰ کلمه)",
   "card_takeaway": "خلاصه یک‌جمله‌ای دقیق خبر برای کارت (اگر عکس RSS موجود نبود)",
-  "caption_title": "تیتر بولد ابتدای کپشن",
+  "caption_title": "تیتر ابتدای کپشن بدون تگ HTML",
   "caption_bullets": ["نکته دقیق ۱", "نکته دقیق ۲", "نکته دقیق ۳"],
   "hashtag": "#مالیات یا #بیمه یا #حسابدار یا #کسب_و_کار"
 }}
@@ -613,8 +619,9 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
         if not approved_data:
             continue
 
+        clean_title = re.sub(r'</?b>', '', str(approved_data["caption_title"])).strip()
         bullets_text = "\n".join(f"• {b.lstrip('•- ').strip()}" for b in approved_data.get("caption_bullets", [])[:4])
-        body = f"📰 <b>{approved_data['caption_title']}</b>\n\n{bullets_text}"
+        body = f"📰 <b>{clean_title}</b>\n\n{bullets_text}"
         caption = build_safe_caption(body, source_name=item["source_name"], hashtag=approved_data.get("hashtag", "#کسب_و_کار"))
 
         png_bytes = render_card_png(
