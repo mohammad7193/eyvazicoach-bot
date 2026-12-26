@@ -281,6 +281,10 @@ def render_card_png(
     source_name: str = "",
     jalali_date: str = ""
 ) -> bytes:
+    # پاک‌سازی قطعی هرگونه تگ HTML قبل از درج در کارت (textContent)
+    clean_headline = re.sub(r'<[^>]+>', '', str(headline)).strip()
+    clean_takeaway = re.sub(r'<[^>]+>', '', str(takeaway)).strip()
+
     template_url = TEMPLATE_FILE.resolve().as_uri()
     logo_uri = load_logo_data_uri()
     icon_svg = SVG_ICONS.get(icon_name, SVG_ICONS["calculator"])
@@ -333,8 +337,8 @@ def render_card_png(
                 "mode": mode,
                 "badge": badge,
                 "badgeColor": badge_color,
-                "headline": headline,
-                "takeaway": takeaway,
+                "headline": clean_headline,
+                "takeaway": clean_takeaway,
                 "iconSvg": icon_svg,
                 "brandName": BRAND_NAME,
                 "handle": CHANNEL_HANDLE,
@@ -449,13 +453,14 @@ def run_educational_mode(state: dict, jalali_today: str) -> None:
 قوانین حیاتی:
 1. هیچ نرخ، درصد، مبلغ جریمه، شماره بخشنامه یا تاریخ مهلت قانونی خاصی را از خودت اختراع نکن؛ فقط روی اصول و ساختار درست توضیح بده.
 2. لحن حرفه‌ای، دقیق، کاربردی و روان باشد؛ بدون داستان‌سازی، بدون اغراق و بدون کلی‌گویی.
-3. از علامت ستاره (*) استفاده نکن؛ برای بولد فقط از <b> و </b> استفاده کن.
-4. هیچ لینک یا آیدی در متن نگذار.
+3. از علامت ستاره (*) استفاده نکن؛ برای بولد فقط از <b> و </b> در کپشن استفاده کن.
+4. هیچ تگ HTML داخل فیلدهای card_headline و card_takeaway و caption_title نگذار.
+5. هیچ لینک یا آیدی در متن نگذار.
 
 فقط یک شیء JSON با این ساختار دقیق برگردان:
 {{
-  "card_headline": "تیتر کوتاه و دقیق روی کارت (حداکثر ۱۰ کلمه)",
-  "card_takeaway": "یک نکته کلیدی و کاربردی برای باکس داخل کارت (حداکثر ۲۸ کلمه)",
+  "card_headline": "تیتر کوتاه و دقیق روی کارت بدون تگ HTML (حداکثر ۱۰ کلمه)",
+  "card_takeaway": "یک نکته کلیدی و کاربردی برای باکس داخل کارت بدون تگ HTML (حداکثر ۲۸ کلمه)",
   "caption_title": "تیتر ابتدای کپشن بدون تگ HTML",
   "caption_bullets": ["بولت کوتاه و کاربردی ۱", "بولت ۲", "بولت ۳"],
   "hashtag": "#مالیات یا #بیمه یا #حسابدار یا #کسب_و_کار"
@@ -603,13 +608,14 @@ def run_news_mode(state: dict, jalali_today: str) -> None:
 قوانین حیاتی:
 1. تمام اعداد، درصدها، مبالغ، تاریخ‌ها و شماره بخشنامه‌ها باید عیناً از متن بالا بیایند؛ هیچ چیزی اختراع یا حدس نزن.
 2. هیچ لینک یا آدرس سایتی در خروجی قرار نده.
-3. از علامت ستاره (*) استفاده نکن؛ برای بولد فقط از <b> و </b> استفاده کن.
-4. لحن خبری دقیق، خنثی و حرفه‌ای باشد.
+3. از علامت ستاره (*) استفاده نکن؛ برای بولد فقط از <b> و </b> در کپشن استفاده کن.
+4. هیچ تگ HTML داخل فیلدهای card_headline و card_takeaway و caption_title نگذار.
+5. لحن خبری دقیق، خنثی و حرفه‌ای باشد.
 
 فقط یک شیء JSON با این ساختار دقیق برگردان:
 {{
-  "card_headline": "تیتر کوتاه فارسی برای روی تصویر (حداکثر ۱۰ کلمه)",
-  "card_takeaway": "خلاصه یک‌جمله‌ای دقیق خبر برای کارت (اگر عکس RSS موجود نبود)",
+  "card_headline": "تیتر کوتاه فارسی برای روی تصویر بدون تگ HTML (حداکثر ۱۰ کلمه)",
+  "card_takeaway": "خلاصه یک‌جمله‌ای دقیق خبر برای کارت بدون تگ HTML (اگر عکس RSS موجود نبود)",
   "caption_title": "تیتر ابتدای کپشن بدون تگ HTML",
   "caption_bullets": ["نکته دقیق ۱", "نکته دقیق ۲", "نکته دقیق ۳"],
   "hashtag": "#مالیات یا #بیمه یا #حسابدار یا #کسب_و_کار"
