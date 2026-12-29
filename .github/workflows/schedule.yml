@@ -2,25 +2,25 @@ name: EyvaziCoach Content Engine
 
 on:
   schedule:
-    # پست آموزشی: روزانه ساعت 10:00 صبح به وقت ایران (06:30 UTC)
-    - cron: '30 6 * * *'
-    # پست خبری/بخشنامه: روزانه ساعت 13:30 و 18:00 به وقت ایران (10:00 و 14:30 UTC)
-    - cron: '0 10,14 * * *'
+    - cron: '17 6 * * *'   # حدود 09:47 صبح تهران (edu)
+    - cron: '47 9 * * *'   # حدود 13:17 ظهر تهران (news)
+    - cron: '23 13 * * *'  # حدود 16:53 عصر تهران (news)
+    - cron: '53 16 * * *'  # حدود 20:23 شب تهران (edu)
   workflow_dispatch:
     inputs:
       mode:
-        description: 'نوع اجرا را انتخاب کنید'
+        description: 'نوع اجرا (edu یا news)'
         required: true
+        default: 'edu'
         type: choice
         options:
           - edu
           - news
-        default: edu
       dry_run:
-        description: 'حالت تست (بدون ارسال به کانال و بدون تغییر state.json)'
-        required: true
+        description: 'حالت تست (بدون ارسال به کانال)'
+        required: false
+        default: false
         type: boolean
-        default: true
 
 permissions:
   contents: write
@@ -39,11 +39,11 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install requests pytz feedparser beautifulsoup4 google-genai playwright
+          pip install --upgrade pip
+          pip install requests feedparser beautifulsoup4 pytz playwright google-genai
 
       - name: Install Playwright Chromium
-        run: |
-          playwright install chromium
+        run: playwright install --with-deps chromium
 
       - name: Run bot
         env:
@@ -52,14 +52,24 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BALE_BOT_TOKEN: ${{ secrets.BALE_BOT_TOKEN }}
           BALE_CHAT_ID: ${{ secrets.BALE_CHAT_ID }}
-          BOT_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || (github.event.schedule == '30 6 * * *' && 'edu' || 'news') }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
-        run: python bot.py
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          HOUR_UTC=$(date -u +%H)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            export BOT_MODE="${{ github.event.inputs.mode }}"
+          elif [ "$HOUR_UTC" -ge 5 ] && [ "$HOUR_UTC" -le 8 ]; then
+            export BOT_MODE="edu"
+          elif [ "$HOUR_UTC" -ge 15 ] && [ "$HOUR_UTC" -le 18 ]; then
+            export BOT_MODE="edu"
+          else
+            export BOT_MODE="news"
+          fi
+          python bot.py
 
       - name: Commit and push state.json
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        if: github.event.inputs.dry_run != 'true'
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add state.json
-          git diff --staged --quiet || (git commit -m "Update state.json" && (git pull --rebase || true) && git push)
+          git diff --cached --quiet || (git commit -m "Update state.json" && git push)
